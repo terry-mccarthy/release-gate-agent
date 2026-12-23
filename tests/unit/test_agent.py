@@ -13,6 +13,9 @@ from harness_validator.types import AgentState, VALIDATOR_OUTPUT_SCHEMA
 from tests.helpers import (
     CLEAN_DIFF,
     AUTH_DIFF,
+    IAM_DIFF,
+    GITLAB_CI_DIFF,
+    FORCE_DESTROY_DIFF,
     CLEAN_CLASSIFICATION,
     HIGH_RISK_CLASSIFICATION,
     MEDIUM_RISK_CLASSIFICATION,
@@ -274,3 +277,65 @@ async def test_lowercase_linter_severity_blocks(mock_gateway, release_policy):
     mock_gateway.call_tool.side_effect = linter_lowercase
     result = await agent.run(make_state(PY_DIFF))
     assert result["agent_output"]["verdict"] == "BLOCK"
+
+
+# --- Hard exclusion tests ---
+
+
+async def test_hard_exclusion_iam_escalates_without_llm(mock_gateway, release_policy):
+    """IAM resource declaration triggers ESCALATE before the LLM runs."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(IAM_DIFF))
+    assert result["agent_output"]["verdict"] == "ESCALATE"
+    assert result["agent_output"].get("decision_rule") == "hard_exclusion"
+    assert result["requires_human_approval"] is True
+    mock_gateway.call_tool.assert_not_called()
+    llm.chat.assert_not_called()
+
+
+async def test_hard_exclusion_gitlab_ci_escalates_without_llm(mock_gateway, release_policy):
+    """.gitlab-ci.yml changes trigger ESCALATE before the LLM runs."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(GITLAB_CI_DIFF))
+    assert result["agent_output"]["verdict"] == "ESCALATE"
+    assert result["agent_output"].get("decision_rule") == "hard_exclusion"
+    assert result["requires_human_approval"] is True
+    mock_gateway.call_tool.assert_not_called()
+    llm.chat.assert_not_called()
+
+
+async def test_hard_exclusion_force_destroy_escalates_without_llm(mock_gateway, release_policy):
+    """force_destroy=true in added lines triggers ESCALATE before the LLM runs."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(FORCE_DESTROY_DIFF))
+    assert result["agent_output"]["verdict"] == "ESCALATE"
+    assert result["agent_output"].get("decision_rule") == "hard_exclusion"
+    mock_gateway.call_tool.assert_not_called()
+    llm.chat.assert_not_called()
+
+
+async def test_hard_exclusion_check_appears_in_checks_list(mock_gateway, release_policy):
+    """The HardExclusions check should appear in the checks list."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(IAM_DIFF))
+    checks = result["agent_output"]["checks"]
+    he_checks = [c for c in checks if c["check"] == "HardExclusions"]
+    assert len(he_checks) == 1
+    assert he_checks[0]["passed"] is False
+    assert "google_service_account" in he_checks[0]["detail"]
+
+
+async def test_clean_diff_passes_hard_exclusions(mock_gateway, release_policy):
+    """A clean diff should pass the hard exclusion check and continue the pipeline."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(CLEAN_DIFF))
+    assert result["agent_output"]["verdict"] == "ALLOW"
+    checks = result["agent_output"]["checks"]
+    he_checks = [c for c in checks if c["check"] == "HardExclusions"]
+    assert len(he_checks) == 1
+    assert he_checks[0]["passed"] is True

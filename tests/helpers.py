@@ -48,6 +48,40 @@ MEDIUM_RISK_CLASSIFICATION = {
 }
 
 
+IAM_DIFF = """\
+diff --git a/iam.tf b/iam.tf
+new file mode 100644
+--- /dev/null
++++ b/iam.tf
+@@ -0,0 +1,5 @@
++resource "google_service_account" "deployer" {
++  project      = "my-project"
++  account_id   = "deployer"
++  display_name = "Deployer SA"
++}
+"""
+
+GITLAB_CI_DIFF = """\
+diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml
+--- a/.gitlab-ci.yml
++++ b/.gitlab-ci.yml
+@@ -1,3 +1,4 @@
+ stages:
+   - build
++  - deploy
+"""
+
+FORCE_DESTROY_DIFF = """\
+diff --git a/bucket.tf b/bucket.tf
+--- a/bucket.tf
++++ b/bucket.tf
+@@ -1,3 +1,4 @@
+ resource "google_storage_bucket" "data" {
++  force_destroy = true
+ }
+"""
+
+
 def make_mock_llm(classification: dict):
     """Return a mock LLM that always responds with the given classification dict."""
     llm = AsyncMock()

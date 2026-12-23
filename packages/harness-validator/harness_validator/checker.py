@@ -145,3 +145,78 @@ def check_test_coverage(
     if coverage < threshold:
         return False, f"Coverage is {pct}%, below threshold of {threshold_pct}%"
     return True, f"Coverage is {pct}% (threshold: {threshold_pct}%)"
+
+
+# ---------------------------------------------------------------------------
+# Hard exclusions — deterministic ESCALATE before the LLM runs
+# ---------------------------------------------------------------------------
+
+_RESOURCE_DECL_RE = re.compile(r'resource\s+"([^"]+)"')
+
+
+def _added_lines(diff_text: str) -> list[str]:
+    """Return lines starting with '+' (excluding '+++ b/...' headers)."""
+    out = []
+    for line in diff_text.splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            out.append(line[1:])  # strip leading '+'
+    return out
+
+
+def check_hard_exclusions(
+    diff_text: str,
+    hard_exclusions: "HardExclusions",
+) -> tuple[bool, str]:
+    """Check for patterns that must always escalate to a human.
+
+    Returns (passed, detail).  ``passed=False`` means a hard exclusion fired.
+    Checks (in order):
+      1. CI/CD and approval-rule file paths
+      2. Terraform resource type prefixes (IAM, network, stateful)
+      3. Dangerous HCL content patterns (force_destroy, etc.)
+    """
+    from harness_validator.policy import HardExclusions  # avoid circular at module level
+
+    triggers: list[str] = []
+
+    # --- 1. Escalate file patterns (path-based) ---
+    paths = touched_paths(diff_text)
+    for path in sorted(paths):
+        basename = Path(path).name
+        for pattern in hard_exclusions.escalate_file_patterns:
+            if basename == pattern or path.endswith(pattern):
+                triggers.append(f"file:{path} (matches {pattern})")
+
+    # --- 2. Terraform resource types in added lines ---
+    added = _added_lines(diff_text)
+    matched_resources: dict[str, str] = {}  # resource_type → category
+
+    for line in added:
+        for m in _RESOURCE_DECL_RE.finditer(line):
+            resource_type = m.group(1)
+            for category, prefixes in hard_exclusions.all_resource_prefixes.items():
+                for prefix in prefixes:
+                    if resource_type == prefix or resource_type.startswith(prefix):
+                        matched_resources[resource_type] = category
+
+    for resource_type, category in sorted(matched_resources.items()):
+        triggers.append(f"{category}:{resource_type}")
+
+    # --- 3. Dangerous content patterns in added lines ---
+    compiled_patterns = []
+    for pat in hard_exclusions.dangerous_content_patterns:
+        try:
+            compiled_patterns.append((pat, re.compile(pat)))
+        except re.error:
+            continue
+
+    for line in added:
+        for pat_str, pat_re in compiled_patterns:
+            if pat_re.search(line):
+                triggers.append(f"dangerous_pattern:{pat_str}")
+                compiled_patterns.remove((pat_str, pat_re))
+                break
+
+    if triggers:
+        return False, f"Hard exclusion(s): {'; '.join(triggers)}"
+    return True, "No hard exclusions triggered"

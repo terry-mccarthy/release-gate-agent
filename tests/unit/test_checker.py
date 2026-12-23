@@ -1,5 +1,6 @@
 import pytest
 from harness_validator.checker import (
+    check_hard_exclusions,
     check_prohibited_directories,
     check_diff_size,
     check_static_analysis,
@@ -8,6 +9,7 @@ from harness_validator.checker import (
     is_docs_only_diff,
     touched_paths,
 )
+from harness_validator.policy import HardExclusions
 
 PROHIBITED = ["/src/auth", "/src/billing", "/kubernetes/iam"]
 
@@ -317,3 +319,202 @@ def test_docs_only_false_when_renamed_from_code_to_doc():
         "similarity index 100%\nrename from app.py\nrename to README.md\n"
     )
     assert not is_docs_only_diff(diff)
+
+
+# --- check_hard_exclusions ---
+
+_HE = HardExclusions(
+    iam_resource_prefixes=[
+        "google_service_account",
+        "google_project_iam_",
+        "google_service_account_iam_",
+        "google_iam_workload_identity_pool",
+        "aws_iam_",
+    ],
+    network_resource_prefixes=[
+        "google_compute_firewall",
+        "google_compute_network",
+    ],
+    stateful_resource_prefixes=[
+        "google_sql_database_instance",
+        "google_storage_bucket",
+    ],
+    escalate_file_patterns=[
+        ".gitlab-ci.yml",
+        "CODEOWNERS",
+    ],
+    dangerous_content_patterns=[
+        r"force_destroy\s*=\s*true",
+        r"prevent_destroy\s*=\s*false",
+        r"deletion_protection\s*=\s*false",
+    ],
+)
+
+
+def test_hard_exclusion_no_triggers():
+    diff = (
+        "diff --git a/main.tf b/main.tf\n--- a/main.tf\n+++ b/main.tf\n"
+        "@@ -1,3 +1,3 @@\n-old\n+new\n"
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert passed
+    assert "No hard exclusions" in detail
+
+
+def test_hard_exclusion_iam_service_account():
+    diff = (
+        "diff --git a/iam.tf b/iam.tf\n--- a/iam.tf\n+++ b/iam.tf\n"
+        '@@ -0,0 +1,5 @@\n+resource "google_service_account" "deployer" {\n'
+        '+  account_id = "deployer"\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "iam:google_service_account" in detail
+
+
+def test_hard_exclusion_iam_wif_provider():
+    diff = (
+        "diff --git a/wif.tf b/wif.tf\n--- /dev/null\n+++ b/wif.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_iam_workload_identity_pool" "pool" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "iam:google_iam_workload_identity_pool" in detail
+
+
+def test_hard_exclusion_iam_member():
+    diff = (
+        "diff --git a/iam.tf b/iam.tf\n--- a/iam.tf\n+++ b/iam.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_service_account_iam_member" "binding" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "iam:google_service_account_iam_member" in detail
+
+
+def test_hard_exclusion_aws_iam():
+    diff = (
+        "diff --git a/iam.tf b/iam.tf\n--- a/iam.tf\n+++ b/iam.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "aws_iam_role" "lambda" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "iam:aws_iam_role" in detail
+
+
+def test_hard_exclusion_network_firewall():
+    diff = (
+        "diff --git a/net.tf b/net.tf\n--- a/net.tf\n+++ b/net.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_compute_firewall" "allow" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "network:google_compute_firewall" in detail
+
+
+def test_hard_exclusion_stateful_sql():
+    diff = (
+        "diff --git a/db.tf b/db.tf\n--- a/db.tf\n+++ b/db.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_sql_database_instance" "primary" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "stateful:google_sql_database_instance" in detail
+
+
+def test_hard_exclusion_gitlab_ci_file():
+    diff = (
+        "diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n"
+        "--- a/.gitlab-ci.yml\n+++ b/.gitlab-ci.yml\n"
+        "@@ -1,3 +1,3 @@\n-old\n+new\n"
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert ".gitlab-ci.yml" in detail
+
+
+def test_hard_exclusion_codeowners():
+    diff = (
+        "diff --git a/CODEOWNERS b/CODEOWNERS\n"
+        "--- a/CODEOWNERS\n+++ b/CODEOWNERS\n"
+        "@@ -1,2 +1,2 @@\n-* @old\n+* @new\n"
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "CODEOWNERS" in detail
+
+
+def test_hard_exclusion_force_destroy():
+    diff = (
+        "diff --git a/bucket.tf b/bucket.tf\n--- a/bucket.tf\n+++ b/bucket.tf\n"
+        '@@ -1,3 +1,4 @@\n resource "google_storage_bucket" "data" {\n'
+        "+  force_destroy = true\n }\n"
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "dangerous_pattern" in detail
+
+
+def test_hard_exclusion_prevent_destroy_false():
+    diff = (
+        "diff --git a/db.tf b/db.tf\n--- a/db.tf\n+++ b/db.tf\n"
+        "@@ -1,3 +1,4 @@\n lifecycle {\n+  prevent_destroy = false\n }\n"
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "dangerous_pattern" in detail
+
+
+def test_hard_exclusion_deletion_protection_false():
+    diff = (
+        "diff --git a/db.tf b/db.tf\n--- a/db.tf\n+++ b/db.tf\n"
+        "@@ -1,3 +1,4 @@\n+  deletion_protection = false\n"
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert "dangerous_pattern" in detail
+
+
+def test_hard_exclusion_resource_in_removed_line_does_not_trigger():
+    """Resource types in removed lines (prefixed with -) should not fire."""
+    diff = (
+        "diff --git a/iam.tf b/iam.tf\n--- a/iam.tf\n+++ b/iam.tf\n"
+        '@@ -1,3 +1,1 @@\n-resource "google_service_account" "old" {\n-}\n+# removed\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert passed
+
+
+def test_hard_exclusion_multiple_triggers():
+    """Multiple exclusions in one diff are all reported."""
+    diff = (
+        "diff --git a/.gitlab-ci.yml b/.gitlab-ci.yml\n"
+        "--- a/.gitlab-ci.yml\n+++ b/.gitlab-ci.yml\n"
+        "@@ -1,2 +1,2 @@\n-old\n+new\n"
+        "diff --git a/iam.tf b/iam.tf\n--- a/iam.tf\n+++ b/iam.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_service_account" "sa" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert not passed
+    assert ".gitlab-ci.yml" in detail
+    assert "iam:google_service_account" in detail
+
+
+def test_hard_exclusion_safe_resource_type():
+    """A resource type not in any exclusion list passes."""
+    diff = (
+        "diff --git a/dns.tf b/dns.tf\n--- a/dns.tf\n+++ b/dns.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_project_service" "api" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, _HE)
+    assert passed
+
+
+def test_hard_exclusion_empty_exclusions():
+    """With no exclusion patterns, everything passes."""
+    diff = (
+        "diff --git a/iam.tf b/iam.tf\n--- a/iam.tf\n+++ b/iam.tf\n"
+        '@@ -0,0 +1,3 @@\n+resource "google_service_account" "sa" {\n+}\n'
+    )
+    passed, detail = check_hard_exclusions(diff, HardExclusions())
+    assert passed

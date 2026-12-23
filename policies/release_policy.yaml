@@ -1,4 +1,4 @@
-version: "Release Agent Policy v2.4"
+version: "Release Agent Policy v2.5"
 AllowedRiskProfiles: [Low, Medium]
 MaximumDiffLines: 350
 RequireTestCoverage: ">= 90%"
@@ -7,3 +7,55 @@ ProhibitedDirectories:
   - "/src/billing"
   - "/kubernetes/iam"
 StaticAnalysisThreshold: "Zero Critical, Zero High Vulnerabilities"
+
+# Hard exclusions — deterministic ESCALATE before the LLM runs.
+# Any diff matching one of these is never ALLOW, no LLM call made.
+HardExclusions:
+  # Terraform resource type prefixes that touch IAM / identity.
+  iam_resource_prefixes:
+    - "google_service_account"
+    - "google_project_iam_"
+    - "google_folder_iam_"
+    - "google_organization_iam_"
+    - "google_service_account_iam_"
+    - "google_iam_workload_identity_pool"
+    - "google_iam_custom_role"
+    - "aws_iam_"
+
+  # Terraform resource type prefixes that touch network boundaries.
+  network_resource_prefixes:
+    - "google_compute_firewall"
+    - "google_compute_network"
+    - "google_compute_subnetwork"
+    - "google_dns_managed_zone"
+    - "google_dns_record_set"
+    - "aws_security_group"
+    - "aws_vpc"
+    - "aws_subnet"
+    - "aws_route"
+
+  # Terraform resource type prefixes for stateful infrastructure.
+  # Modifying these can cause data loss on destroy/replace.
+  stateful_resource_prefixes:
+    - "google_sql_database_instance"
+    - "google_storage_bucket"
+    - "google_bigquery_dataset"
+    - "google_bigquery_table"
+    - "google_spanner_instance"
+    - "aws_db_instance"
+    - "aws_rds_cluster"
+    - "aws_s3_bucket"
+    - "aws_dynamodb_table"
+
+  # Files that control CI/CD, approval rules, or code ownership.
+  escalate_file_patterns:
+    - ".gitlab-ci.yml"
+    - "CODEOWNERS"
+    - ".github/CODEOWNERS"
+
+  # HCL patterns in added/modified lines that signal dangerous changes.
+  # Matched as regex against each added line in the diff.
+  dangerous_content_patterns:
+    - "force_destroy\\s*=\\s*true"
+    - "prevent_destroy\\s*=\\s*false"
+    - 'deletion_protection\s*=\s*false'

@@ -40,6 +40,7 @@ VALIDATOR_OUTPUT_SCHEMA = {
             "type": "string",
             "enum": ["ALLOW", "BLOCK", "ESCALATE"],
         },
+        "decision_rule": {"type": "string"},
         "policy_version": {"type": "string"},
         "risk_profile": {
             "type": "string",

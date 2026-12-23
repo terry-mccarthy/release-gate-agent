@@ -52,6 +52,18 @@ class DeterministicValidatorAgent:
         if not passed:
             return self._build_state(state, "BLOCK", "Unknown", checks_run, diff_lines)
 
+        # Step 1b: Hard exclusions (no tools, no LLM — immediate ESCALATE)
+        passed, detail = checker.check_hard_exclusions(
+            diff_text, self.policy.hard_exclusions
+        )
+        checks_run.append({"check": "HardExclusions", "passed": passed, "detail": detail})
+        if not passed:
+            return self._build_state(
+                state, "ESCALATE", "Unknown", checks_run, diff_lines,
+                requires_human=True,
+                decision_rule="hard_exclusion",
+            )
+
         # Step 2: Linter tool call
         try:
             lint_result = await self.gateway.call_tool("run_linter", {"diff_text": diff_text})
@@ -130,6 +142,7 @@ class DeterministicValidatorAgent:
         checks: list[dict],
         diff_lines: int,
         requires_human: bool = False,
+        decision_rule: str | None = None,
     ) -> AgentState:
         output = {
             "verdict": verdict,
@@ -143,5 +156,7 @@ class DeterministicValidatorAgent:
                 "thread_id": state["thread_id"],
             },
         }
+        if decision_rule:
+            output["decision_rule"] = decision_rule
         jsonschema.validate(output, VALIDATOR_OUTPUT_SCHEMA)
         return {**state, "agent_output": output, "requires_human_approval": requires_human}

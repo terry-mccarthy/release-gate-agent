@@ -84,3 +84,38 @@ StaticAnalysisThreshold: "Zero Critical"
 def test_policy_version_preserved():
     policy = load_policy(POLICY_PATH)
     assert "Release Agent Policy" in policy.version
+
+
+def test_hard_exclusions_loaded_from_policy():
+    policy = load_policy(POLICY_PATH)
+    he = policy.hard_exclusions
+    assert len(he.iam_resource_prefixes) >= 1
+    assert "google_service_account" in he.iam_resource_prefixes
+    assert len(he.network_resource_prefixes) >= 1
+    assert len(he.stateful_resource_prefixes) >= 1
+    assert ".gitlab-ci.yml" in he.escalate_file_patterns
+    assert len(he.dangerous_content_patterns) >= 1
+
+
+def test_hard_exclusions_default_when_missing(tmp_path):
+    """Policy without HardExclusions section should load with empty defaults."""
+    f = tmp_path / "policy.yaml"
+    f.write_text("""
+version: "v1"
+AllowedRiskProfiles: [Low]
+MaximumDiffLines: 100
+RequireTestCoverage: ">= 90%"
+ProhibitedDirectories: ["/src/auth"]
+StaticAnalysisThreshold: "Zero Critical"
+""")
+    policy = load_policy(f)
+    assert policy.hard_exclusions.iam_resource_prefixes == []
+    assert policy.hard_exclusions.escalate_file_patterns == []
+
+
+def test_hard_exclusions_all_resource_prefixes():
+    policy = load_policy(POLICY_PATH)
+    all_prefixes = policy.hard_exclusions.all_resource_prefixes
+    assert "iam" in all_prefixes
+    assert "network" in all_prefixes
+    assert "stateful" in all_prefixes
