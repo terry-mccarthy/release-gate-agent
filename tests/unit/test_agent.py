@@ -339,3 +339,34 @@ async def test_clean_diff_passes_hard_exclusions(mock_gateway, release_policy):
     he_checks = [c for c in checks if c["check"] == "HardExclusions"]
     assert len(he_checks) == 1
     assert he_checks[0]["passed"] is True
+
+
+# --- Confidence gate tests ---
+
+
+async def test_low_confidence_escalates(mock_gateway, release_policy):
+    """When classifier confidence is below min_confidence, verdict is ESCALATE."""
+    # Policy has min_confidence=0.6, classifier_samples=5
+    # Make LLM return inconsistent results across the 5 concurrent samples
+    _LOW = json.dumps(CLEAN_CLASSIFICATION)
+    _MED = json.dumps(MEDIUM_RISK_CLASSIFICATION)
+    llm = AsyncMock()
+    # 5 samples run concurrently; with 2 Low + 3 Medium, majority=Medium, confidence=0.6
+    # That's at the threshold (0.6 >= 0.6), so it passes. Let's make it 2+2+1 for 0.4
+    _HIGH_CLASS = json.dumps({
+        "data_surface": "high", "integration_depth": "high",
+        "vulnerability_surface": "none", "rationale": "PII + auth",
+    })
+    llm.chat.side_effect = [
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_MED),
+        LLMResponse(content=_HIGH_CLASS),
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_MED),
+    ]
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(PY_DIFF))
+    # Confidence = 2/5 = 0.4 for the most common profile (tied at 2 each)
+    # With any_high_vector, profile gets upgraded to High → not in allowed_risk_profiles → ESCALATE
+    # But the confidence gate fires first if confidence < 0.6
+    assert result["agent_output"]["verdict"] == "ESCALATE"

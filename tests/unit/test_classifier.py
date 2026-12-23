@@ -2,7 +2,14 @@ import json
 import pytest
 from unittest.mock import AsyncMock
 
-from harness_validator.classifier import _clean_raw, map_to_risk_profile, classify_risk, MAX_CLASSIFY_ATTEMPTS
+from harness_validator.classifier import (
+    _clean_raw,
+    map_to_risk_profile,
+    classify_risk,
+    classify_risk_n,
+    ClassificationResult,
+    MAX_CLASSIFY_ATTEMPTS,
+)
 from harness_validator.llm import LLMResponse
 
 
@@ -201,3 +208,119 @@ async def test_classify_multiple_retries_then_succeed():
     profile, parsed = await classify_risk("diff", [], llm, "system prompt")
     assert profile == "Low"
     assert llm.chat.call_count == 3
+
+
+# --- N-sample self-consistency ---
+
+_LOW = json.dumps({
+    "data_surface": "none", "integration_depth": "none",
+    "vulnerability_surface": "none", "rationale": "clean",
+})
+_MEDIUM = json.dumps({
+    "data_surface": "low", "integration_depth": "none",
+    "vulnerability_surface": "none", "rationale": "touches data",
+})
+_HIGH = json.dumps({
+    "data_surface": "high", "integration_depth": "none",
+    "vulnerability_surface": "none", "rationale": "PII",
+})
+
+
+async def test_n_sample_unanimous_low():
+    llm = AsyncMock()
+    llm.chat.return_value = LLMResponse(content=_LOW)
+    messages = [{"role": "system", "content": "prompt"}, {"role": "user", "content": "diff"}]
+    result = await classify_risk_n(messages, llm, n_samples=5)
+    assert result.risk_profile == "Low"
+    assert result.confidence == 1.0
+    assert result.any_high_vector is False
+    assert len(result.samples) == 5
+
+
+async def test_n_sample_majority_medium():
+    llm = AsyncMock()
+    llm.chat.side_effect = [
+        LLMResponse(content=_MEDIUM),
+        LLMResponse(content=_MEDIUM),
+        LLMResponse(content=_MEDIUM),
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_LOW),
+    ]
+    messages = [{"role": "system", "content": "prompt"}, {"role": "user", "content": "diff"}]
+    result = await classify_risk_n(messages, llm, n_samples=5)
+    assert result.risk_profile == "Medium"
+    assert result.confidence == pytest.approx(0.6)
+    assert result.profile_counts == {"Medium": 3, "Low": 2}
+
+
+async def test_n_sample_conservative_upgrade_on_high_vector():
+    """If any sample returns high on any vector, profile is at least High."""
+    llm = AsyncMock()
+    llm.chat.side_effect = [
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_LOW),
+        LLMResponse(content=_HIGH),  # one sample says high
+    ]
+    messages = [{"role": "system", "content": "prompt"}, {"role": "user", "content": "diff"}]
+    result = await classify_risk_n(messages, llm, n_samples=5)
+    assert result.risk_profile == "High"  # upgraded from Low majority
+    assert result.any_high_vector is True
+    assert result.confidence == pytest.approx(0.8)  # 4/5 said Low
+
+
+async def test_n_sample_all_fail_raises():
+    llm = AsyncMock()
+    llm.chat.return_value = LLMResponse(content="not json")
+    messages = [{"role": "system", "content": "prompt"}, {"role": "user", "content": "diff"}]
+    with pytest.raises(RuntimeError, match="All .* samples failed"):
+        await classify_risk_n(messages, llm, n_samples=3)
+
+
+async def test_n_sample_partial_failure_still_aggregates():
+    """Some samples fail but enough succeed to produce a result."""
+    call_count = 0
+    async def side_effect(messages):
+        nonlocal call_count
+        call_count += 1
+        if call_count <= 3:
+            return LLMResponse(content="not json")
+        return LLMResponse(content=_LOW)
+    llm = AsyncMock()
+    llm.chat.side_effect = side_effect
+    messages = [{"role": "system", "content": "prompt"}, {"role": "user", "content": "diff"}]
+    # 5 samples: first 3 fail (after 3 retries each = 9 calls), last 2 succeed
+    # Actually, asyncio.gather runs them concurrently, so the side_effect
+    # ordering depends on scheduling. Let's use a deterministic approach.
+    llm.chat.side_effect = [
+        # Sample 1: fails all 3 retries
+        LLMResponse(content="bad"), LLMResponse(content="bad"), LLMResponse(content="bad"),
+        # Sample 2: succeeds on first try
+        LLMResponse(content=_LOW),
+        # Sample 3: succeeds on first try
+        LLMResponse(content=_LOW),
+    ]
+    result = await classify_risk_n(messages, llm, n_samples=3)
+    assert result.risk_profile == "Low"
+    assert len(result.samples) == 2
+
+
+async def test_classify_risk_with_n_samples():
+    """classify_risk() with n_samples > 1 returns aggregated result."""
+    llm = AsyncMock()
+    llm.chat.return_value = LLMResponse(content=_LOW)
+    profile, data = await classify_risk("diff", [], llm, "system prompt", n_samples=3)
+    assert profile == "Low"
+    assert data["_confidence"] == 1.0
+    assert len(data["_samples"]) == 3
+
+
+async def test_classify_risk_backward_compat_single_sample():
+    """classify_risk() with n_samples=1 (default) returns plain dict."""
+    llm = AsyncMock()
+    llm.chat.return_value = LLMResponse(content=_LOW)
+    profile, data = await classify_risk("diff", [], llm, "system prompt")
+    assert profile == "Low"
+    assert "data_surface" in data
+    assert "_samples" not in data  # single-shot doesn't wrap

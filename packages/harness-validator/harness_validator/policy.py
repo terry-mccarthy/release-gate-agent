@@ -32,6 +32,8 @@ class ReleasePolicy:
     prohibited_directories: list[str]
     static_analysis_threshold: str
     hard_exclusions: HardExclusions
+    classifier_samples: int        # N for self-consistency (1 = single-shot)
+    min_confidence: float          # below this → ESCALATE
     raw_hash: str                  # SHA-256 of raw YAML bytes
 
 
@@ -63,5 +65,7 @@ def load_policy(path: Path) -> ReleasePolicy:
         prohibited_directories=list(data["ProhibitedDirectories"]),
         static_analysis_threshold=str(data["StaticAnalysisThreshold"]),
         hard_exclusions=hard_exclusions,
+        classifier_samples=int(data.get("ClassifierSamples", 1)),
+        min_confidence=float(data.get("MinConfidence", 0.0)),
         raw_hash=content_hash,
     )

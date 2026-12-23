@@ -71,18 +71,41 @@ class DeterministicValidatorAgent:
             logger.error("tool_access_denied: %s", e)
             return {**state, "error": {"code": "tool_access_denied", "reason": str(e)}}
 
-        # Step 3: LLM risk classification
+        # Step 3: LLM risk classification (N-sample self-consistency)
         linter_findings = lint_result.get("warnings", [])
+        confidence: float | None = None
         if checker.is_docs_only_diff(diff_text):
             risk_profile = "Low"
+            confidence = 1.0
         else:
             try:
-                risk_profile, _classification = await classifier.classify_risk(
-                    diff_text, linter_findings, self.llm, self._system_prompt
+                risk_profile, classification = await classifier.classify_risk(
+                    diff_text, linter_findings, self.llm, self._system_prompt,
+                    n_samples=self.policy.classifier_samples,
                 )
+                confidence = classification.get("_confidence")
             except RuntimeError as e:
                 logger.error("risk classification failed: %s", e)
                 return {**state, "error": {"code": "classification_failed", "reason": str(e)}}
+
+        # Step 3b: Confidence gate — low agreement → ESCALATE
+        if (
+            confidence is not None
+            and self.policy.min_confidence > 0
+            and confidence < self.policy.min_confidence
+        ):
+            checks_run.append({
+                "check": "ConfidenceGate",
+                "passed": False,
+                "detail": (
+                    f"Classifier confidence {confidence:.2f} is below threshold "
+                    f"{self.policy.min_confidence:.2f}; requires human review"
+                ),
+            })
+            return self._build_state(
+                state, "ESCALATE", risk_profile, checks_run, diff_lines,
+                requires_human=True, decision_rule="escalate_confidence",
+            )
 
         # Step 4: any profile the policy does not allow → escalate immediately
         if risk_profile not in self.policy.allowed_risk_profiles:
@@ -94,7 +117,10 @@ class DeterministicValidatorAgent:
                     f"({', '.join(self.policy.allowed_risk_profiles)}); requires mandatory human review"
                 ),
             })
-            return self._build_state(state, "ESCALATE", risk_profile, checks_run, diff_lines, requires_human=True)
+            return self._build_state(
+                state, "ESCALATE", risk_profile, checks_run, diff_lines,
+                requires_human=True, decision_rule="escalate_risk",
+            )
 
         # Step 5: Coverage tool call (only for Low/Medium)
         try:
