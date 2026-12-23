@@ -288,7 +288,7 @@ async def test_hard_exclusion_iam_escalates_without_llm(mock_gateway, release_po
     agent = make_agent(mock_gateway, llm, release_policy)
     result = await agent.run(make_state(IAM_DIFF))
     assert result["agent_output"]["verdict"] == "ESCALATE"
-    assert result["agent_output"].get("decision_rule") == "hard_exclusion"
+    assert result["agent_output"]["decision"]["rule"] == "hard_exclusion"
     assert result["requires_human_approval"] is True
     mock_gateway.call_tool.assert_not_called()
     llm.chat.assert_not_called()
@@ -300,7 +300,7 @@ async def test_hard_exclusion_gitlab_ci_escalates_without_llm(mock_gateway, rele
     agent = make_agent(mock_gateway, llm, release_policy)
     result = await agent.run(make_state(GITLAB_CI_DIFF))
     assert result["agent_output"]["verdict"] == "ESCALATE"
-    assert result["agent_output"].get("decision_rule") == "hard_exclusion"
+    assert result["agent_output"]["decision"]["rule"] == "hard_exclusion"
     assert result["requires_human_approval"] is True
     mock_gateway.call_tool.assert_not_called()
     llm.chat.assert_not_called()
@@ -312,7 +312,7 @@ async def test_hard_exclusion_force_destroy_escalates_without_llm(mock_gateway, 
     agent = make_agent(mock_gateway, llm, release_policy)
     result = await agent.run(make_state(FORCE_DESTROY_DIFF))
     assert result["agent_output"]["verdict"] == "ESCALATE"
-    assert result["agent_output"].get("decision_rule") == "hard_exclusion"
+    assert result["agent_output"]["decision"]["rule"] == "hard_exclusion"
     mock_gateway.call_tool.assert_not_called()
     llm.chat.assert_not_called()
 
@@ -342,6 +342,34 @@ async def test_clean_diff_passes_hard_exclusions(mock_gateway, release_policy):
 
 
 # --- Confidence gate tests ---
+
+
+async def test_output_has_scores_and_decision(mock_gateway, release_policy):
+    """The output contract includes scores, samples, and decision."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(CLEAN_DIFF))
+    out = result["agent_output"]
+    assert "scores" in out
+    assert out["scores"]["risk"] == 0
+    assert out["scores"]["complexity"] >= 0
+    assert out["scores"]["confidence"] >= 0.0
+    assert "decision" in out
+    assert out["decision"]["rule"] == "auto_approve"
+    assert "thresholds" in out["decision"]
+    assert "samples" in out
+
+
+async def test_complexity_score_increases_with_diff_size(mock_gateway, release_policy):
+    """Larger diffs should produce higher complexity scores."""
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    small_result = await agent.run(make_state(CLEAN_DIFF))
+    big_diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n"
+    big_diff += "@@ -1,10 +1,200 @@\n"
+    big_diff += "\n".join(f"+line {i}" for i in range(200))
+    big_result = await agent.run(make_state(big_diff))
+    assert big_result["agent_output"]["scores"]["complexity"] > small_result["agent_output"]["scores"]["complexity"]
 
 
 async def test_low_confidence_escalates(mock_gateway, release_policy):

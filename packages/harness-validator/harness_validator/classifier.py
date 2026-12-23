@@ -38,6 +38,22 @@ def _clean_raw(raw: str) -> str:
     return raw
 
 
+def compute_risk_score(classification: dict) -> int:
+    """Map the three-vector classification to a 0-100 risk score.
+
+    Each vector: none=0, low=17, high=33.  Sum → 0-99, capped at 100.
+    This gives: all-none=0, one-low=17, two-low=34, one-high=33,
+    high+low=50, two-high=66, all-high=99.
+    """
+    _VEC_SCORE = {"none": 0, "low": 17, "high": 33}
+    total = (
+        _VEC_SCORE.get(classification.get("data_surface", "none"), 0)
+        + _VEC_SCORE.get(classification.get("integration_depth", "none"), 0)
+        + _VEC_SCORE.get(classification.get("vulnerability_surface", "none"), 0)
+    )
+    return min(100, total)
+
+
 def map_to_risk_profile(classification: dict) -> str:
     """Map the three-vector classification to a risk profile string."""
     total = (

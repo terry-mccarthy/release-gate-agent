@@ -33,18 +33,43 @@ RISK_CLASSIFICATION_SCHEMA = {
 
 VALIDATOR_OUTPUT_SCHEMA = {
     "type": "object",
-    "required": ["verdict", "policy_version", "risk_profile", "checks", "audit"],
+    "required": ["verdict", "policy_version", "risk_profile", "scores", "decision", "checks", "audit"],
     "additionalProperties": False,
     "properties": {
         "verdict": {
             "type": "string",
             "enum": ["ALLOW", "BLOCK", "ESCALATE"],
         },
-        "decision_rule": {"type": "string"},
         "policy_version": {"type": "string"},
         "risk_profile": {
             "type": "string",
             "enum": ["Low", "Medium", "High", "Severe", "Unknown"],
+        },
+        "scores": {
+            "type": "object",
+            "required": ["risk", "complexity", "confidence"],
+            "additionalProperties": False,
+            "properties": {
+                "risk": {"type": "integer", "minimum": 0, "maximum": 100},
+                "complexity": {"type": "integer", "minimum": 0, "maximum": 100},
+                "confidence": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+            },
+        },
+        "samples": {
+            "type": "array",
+            "items": {"type": "object"},
+        },
+        "decision": {
+            "type": "object",
+            "required": ["rule"],
+            "additionalProperties": False,
+            "properties": {
+                "rule": {"type": "string"},
+                "thresholds": {
+                    "type": "object",
+                    "additionalProperties": True,
+                },
+            },
         },
         "checks": {
             "type": "array",

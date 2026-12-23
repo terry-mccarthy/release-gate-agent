@@ -5,9 +5,13 @@ from harness_validator.checker import (
     check_diff_size,
     check_static_analysis,
     check_test_coverage,
+    compute_complexity_score,
     count_diff_lines,
+    count_files,
+    count_hunks,
     is_docs_only_diff,
     touched_paths,
+    unique_extensions,
 )
 from harness_validator.policy import HardExclusions
 
@@ -518,3 +522,67 @@ def test_hard_exclusion_empty_exclusions():
     )
     passed, detail = check_hard_exclusions(diff, HardExclusions())
     assert passed
+
+
+# --- compute_complexity_score ---
+
+def test_complexity_empty_diff():
+    assert compute_complexity_score("") == 0
+
+
+def test_complexity_small_diff():
+    diff = "diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,2 +1,3 @@\n+one line\n"
+    score = compute_complexity_score(diff)
+    assert 0 < score < 20
+
+
+def test_complexity_large_diff():
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1,10 +1,400 @@\n"
+    diff += "\n".join(f"+line {i}" for i in range(400))
+    score = compute_complexity_score(diff)
+    assert score >= 40
+
+
+def test_complexity_many_files():
+    parts = []
+    for i in range(12):
+        parts.append(f"diff --git a/f{i}.py b/f{i}.py\n--- a/f{i}.py\n+++ b/f{i}.py\n@@ -1,2 +1,3 @@\n+x\n")
+    score = compute_complexity_score("\n".join(parts))
+    assert score >= 25
+
+
+def test_complexity_capped_at_100():
+    parts = []
+    for i in range(20):
+        parts.append(f"diff --git a/f{i}.py b/f{i}.py\n--- a/f{i}.py\n+++ b/f{i}.py\n")
+        for h in range(5):
+            parts.append(f"@@ -{h*10+1},10 +{h*10+1},30 @@\n" + "\n".join(f"+line{j}" for j in range(30)))
+    score = compute_complexity_score("\n".join(parts))
+    assert score <= 100
+
+
+# --- count_hunks / count_files / unique_extensions ---
+
+def test_count_hunks():
+    diff = (
+        "diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n"
+        "@@ -1,3 +1,4 @@\n+a\n@@ -10,3 +11,4 @@\n+b\n"
+    )
+    assert count_hunks(diff) == 2
+
+
+def test_count_files():
+    diff = (
+        "diff --git a/a.py b/a.py\n+x\n"
+        "diff --git a/b.tf b/b.tf\n+y\n"
+    )
+    assert count_files(diff) == 2
+
+
+def test_unique_extensions():
+    diff = (
+        "diff --git a/a.py b/a.py\n+x\n"
+        "diff --git a/b.tf b/b.tf\n+y\n"
+        "diff --git a/c.py b/c.py\n+z\n"
+    )
+    assert unique_extensions(diff) == {".py", ".tf"}

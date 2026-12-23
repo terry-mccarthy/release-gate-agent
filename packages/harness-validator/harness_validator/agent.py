@@ -41,8 +41,14 @@ class DeterministicValidatorAgent:
         diff_text = state["diff"]
         thread_id = state["thread_id"]
         diff_lines = checker.count_diff_lines(diff_text)
+        complexity_score = checker.compute_complexity_score(diff_text)
 
         checks_run: list[dict] = []
+        samples: list[dict] = []
+        risk_score = 0
+        confidence = 0.0
+        risk_profile = "Unknown"
+        decision_rule = "auto_approve"
 
         # Step 1: Prohibited directories check (no tools, no LLM — immediate short-circuit)
         passed, detail = checker.check_prohibited_directories(
@@ -50,7 +56,11 @@ class DeterministicValidatorAgent:
         )
         checks_run.append({"check": "ProhibitedDirectories", "passed": passed, "detail": detail})
         if not passed:
-            return self._build_state(state, "BLOCK", "Unknown", checks_run, diff_lines)
+            return self._build_output(
+                state, "BLOCK", risk_profile, checks_run, diff_lines,
+                risk_score=0, complexity_score=complexity_score, confidence=0.0,
+                samples=[], decision_rule="prohibited_directory",
+            )
 
         # Step 1b: Hard exclusions (no tools, no LLM — immediate ESCALATE)
         passed, detail = checker.check_hard_exclusions(
@@ -58,10 +68,10 @@ class DeterministicValidatorAgent:
         )
         checks_run.append({"check": "HardExclusions", "passed": passed, "detail": detail})
         if not passed:
-            return self._build_state(
-                state, "ESCALATE", "Unknown", checks_run, diff_lines,
-                requires_human=True,
-                decision_rule="hard_exclusion",
+            return self._build_output(
+                state, "ESCALATE", risk_profile, checks_run, diff_lines,
+                risk_score=0, complexity_score=complexity_score, confidence=0.0,
+                samples=[], decision_rule="hard_exclusion", requires_human=True,
             )
 
         # Step 2: Linter tool call
@@ -73,25 +83,29 @@ class DeterministicValidatorAgent:
 
         # Step 3: LLM risk classification (N-sample self-consistency)
         linter_findings = lint_result.get("warnings", [])
-        confidence: float | None = None
         if checker.is_docs_only_diff(diff_text):
             risk_profile = "Low"
+            risk_score = 0
             confidence = 1.0
         else:
             try:
-                risk_profile, classification = await classifier.classify_risk(
+                risk_profile, raw_classification = await classifier.classify_risk(
                     diff_text, linter_findings, self.llm, self._system_prompt,
                     n_samples=self.policy.classifier_samples,
                 )
-                confidence = classification.get("_confidence")
+                confidence = raw_classification.get("_confidence", 1.0)
+                samples = raw_classification.get("_samples", [raw_classification])
+                # Compute risk score from samples (average across valid samples)
+                sample_scores = [classifier.compute_risk_score(s) for s in samples
+                                 if "data_surface" in s]
+                risk_score = round(sum(sample_scores) / len(sample_scores)) if sample_scores else 0
             except RuntimeError as e:
                 logger.error("risk classification failed: %s", e)
                 return {**state, "error": {"code": "classification_failed", "reason": str(e)}}
 
         # Step 3b: Confidence gate — low agreement → ESCALATE
         if (
-            confidence is not None
-            and self.policy.min_confidence > 0
+            self.policy.min_confidence > 0
             and confidence < self.policy.min_confidence
         ):
             checks_run.append({
@@ -102,9 +116,11 @@ class DeterministicValidatorAgent:
                     f"{self.policy.min_confidence:.2f}; requires human review"
                 ),
             })
-            return self._build_state(
+            return self._build_output(
                 state, "ESCALATE", risk_profile, checks_run, diff_lines,
-                requires_human=True, decision_rule="escalate_confidence",
+                risk_score=risk_score, complexity_score=complexity_score,
+                confidence=confidence, samples=samples,
+                decision_rule="escalate_confidence", requires_human=True,
             )
 
         # Step 4: any profile the policy does not allow → escalate immediately
@@ -117,9 +133,11 @@ class DeterministicValidatorAgent:
                     f"({', '.join(self.policy.allowed_risk_profiles)}); requires mandatory human review"
                 ),
             })
-            return self._build_state(
+            return self._build_output(
                 state, "ESCALATE", risk_profile, checks_run, diff_lines,
-                requires_human=True, decision_rule="escalate_risk",
+                risk_score=risk_score, complexity_score=complexity_score,
+                confidence=confidence, samples=samples,
+                decision_rule="escalate_risk", requires_human=True,
             )
 
         # Step 5: Coverage tool call (only for Low/Medium)
@@ -136,12 +154,14 @@ class DeterministicValidatorAgent:
         checks_run.append({"check": "MaximumDiffLines", "passed": passed, "detail": detail})
         if not passed:
             verdict = "BLOCK"
+            decision_rule = "block_diff_size"
 
         if verdict == "ALLOW":
             passed, detail = checker.check_static_analysis(lint_result)
             checks_run.append({"check": "StaticAnalysisThreshold", "passed": passed, "detail": detail})
             if not passed:
                 verdict = "BLOCK"
+                decision_rule = "block_static_analysis"
 
         if verdict == "ALLOW":
             passed, detail = checker.check_test_coverage(
@@ -150,6 +170,7 @@ class DeterministicValidatorAgent:
             checks_run.append({"check": "RequireTestCoverage", "passed": passed, "detail": detail})
             if not passed:
                 verdict = "BLOCK"
+                decision_rule = "block_coverage"
 
         if verdict == "ALLOW":
             checks_run.append({
@@ -158,22 +179,49 @@ class DeterministicValidatorAgent:
                 "detail": f"Risk profile '{risk_profile}' is allowed",
             })
 
-        return self._build_state(state, verdict, risk_profile, checks_run, diff_lines)
+        return self._build_output(
+            state, verdict, risk_profile, checks_run, diff_lines,
+            risk_score=risk_score, complexity_score=complexity_score,
+            confidence=confidence, samples=samples, decision_rule=decision_rule,
+        )
 
-    def _build_state(
+    def _build_output(
         self,
         state: AgentState,
         verdict: str,
         risk_profile: str,
         checks: list[dict],
         diff_lines: int,
+        *,
+        risk_score: int,
+        complexity_score: int,
+        confidence: float,
+        samples: list[dict],
+        decision_rule: str,
         requires_human: bool = False,
-        decision_rule: str | None = None,
     ) -> AgentState:
         output = {
             "verdict": verdict,
             "policy_version": self.policy.version,
             "risk_profile": risk_profile,
+            "scores": {
+                "risk": risk_score,
+                "complexity": complexity_score,
+                "confidence": round(confidence, 2),
+            },
+            "samples": samples,
+            "decision": {
+                "rule": decision_rule,
+                "thresholds": {
+                    "max_risk": max(
+                        classifier._SCORE.get(v, 0)
+                        for v in self.policy.allowed_risk_profiles
+                    ) if self.policy.allowed_risk_profiles else 0,
+                    "min_confidence": self.policy.min_confidence,
+                    "max_diff_lines": self.policy.maximum_diff_lines,
+                    "min_coverage": self.policy.require_test_coverage,
+                },
+            },
             "checks": checks,
             "audit": {
                 "policy_commit_hash": self.policy.raw_hash,
@@ -182,7 +230,5 @@ class DeterministicValidatorAgent:
                 "thread_id": state["thread_id"],
             },
         }
-        if decision_rule:
-            output["decision_rule"] = decision_rule
         jsonschema.validate(output, VALIDATOR_OUTPUT_SCHEMA)
         return {**state, "agent_output": output, "requires_human_approval": requires_human}

@@ -324,3 +324,28 @@ async def test_classify_risk_backward_compat_single_sample():
     assert profile == "Low"
     assert "data_surface" in data
     assert "_samples" not in data  # single-shot doesn't wrap
+
+
+# --- compute_risk_score ---
+
+from harness_validator.classifier import compute_risk_score
+
+
+def test_risk_score_all_none():
+    assert compute_risk_score({"data_surface": "none", "integration_depth": "none", "vulnerability_surface": "none"}) == 0
+
+
+def test_risk_score_one_low():
+    assert compute_risk_score({"data_surface": "low", "integration_depth": "none", "vulnerability_surface": "none"}) == 17
+
+
+def test_risk_score_one_high():
+    assert compute_risk_score({"data_surface": "high", "integration_depth": "none", "vulnerability_surface": "none"}) == 33
+
+
+def test_risk_score_all_high():
+    assert compute_risk_score({"data_surface": "high", "integration_depth": "high", "vulnerability_surface": "high"}) == 99
+
+
+def test_risk_score_mixed():
+    assert compute_risk_score({"data_surface": "high", "integration_depth": "low", "vulnerability_surface": "none"}) == 50

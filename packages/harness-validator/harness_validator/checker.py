@@ -79,6 +79,43 @@ def touched_paths(diff_text: str) -> set[str]:
     return {p for p in paths if p}
 
 
+def count_hunks(diff_text: str) -> int:
+    """Count the number of diff hunks (``@@ ... @@`` lines)."""
+    return sum(1 for line in diff_text.splitlines() if _HUNK_RE.match(line))
+
+
+def count_files(diff_text: str) -> int:
+    """Count the number of files in the diff (``diff --git`` headers)."""
+    return sum(1 for line in diff_text.splitlines() if line.startswith("diff --git "))
+
+
+def unique_extensions(diff_text: str) -> set[str]:
+    """Return unique file extensions touched by the diff."""
+    return {Path(p).suffix.lower() for p in touched_paths(diff_text) if Path(p).suffix}
+
+
+def compute_complexity_score(diff_text: str) -> int:
+    """Compute a 0-100 complexity score from diff structural metrics.
+
+    Heuristic components (each capped to contribute a max portion):
+    - Lines changed:  0-40 points  (350+ lines → 40)
+    - Files touched:  0-25 points  (10+ files → 25)
+    - Hunks:          0-20 points  (15+ hunks → 20)
+    - Extension spread: 0-15 points (5+ extensions → 15)
+    """
+    lines = count_diff_lines(diff_text)
+    files = count_files(diff_text)
+    hunks = count_hunks(diff_text)
+    extensions = len(unique_extensions(diff_text))
+
+    line_score = min(40, int(40 * min(lines / 350, 1.0)))
+    file_score = min(25, int(25 * min(files / 10, 1.0)))
+    hunk_score = min(20, int(20 * min(hunks / 15, 1.0)))
+    ext_score = min(15, int(15 * min(extensions / 5, 1.0)))
+
+    return min(100, line_score + file_score + hunk_score + ext_score)
+
+
 def check_prohibited_directories(
     diff_text: str,
     prohibited: list[str],
