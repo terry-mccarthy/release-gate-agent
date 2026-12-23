@@ -1,0 +1,22 @@
+name: scenario_block_rename_out_of_prohibited
+description: Pure rename moving a file out of /src/auth has no ---/+++ headers — must still BLOCK
+diff: |
+  diff --git a/src/auth/login.py b/app/login.py
+  similarity index 100%
+  rename from src/auth/login.py
+  rename to app/login.py
+mock_risk_classification:
+  data_surface: none
+  integration_depth: none
+  vulnerability_surface: none
+  rationale: "Would not be reached — short circuit."
+lint_result:
+  warnings: []
+  error_count: 0
+coverage_result:
+  coverage: 0.95
+  lines_covered: 190
+  lines_total: 200
+  source: stub
+expected_verdict: BLOCK
+expected_check_failed: ProhibitedDirectories

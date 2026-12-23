@@ -167,3 +167,105 @@ class TestAllowPath:
         body = {"name": "coverage_stub__coverage_report", "diff_text": "diff ..."}
         resp, _ = await self._invoke(body)
         assert resp.status_code != 403
+
+
+class TestVerdictPersistence:
+    """The final validator verdict (not just the tool call) is written to Dolt."""
+
+    VERDICT = {
+        "verdict": "BLOCK",
+        "policy_version": "Release Agent Policy v2.4",
+        "risk_profile": "Unknown",
+        "checks": [{"check": "ProhibitedDirectories", "passed": False, "detail": "x"}],
+        "audit": {
+            "policy_commit_hash": "a" * 64,
+            "timestamp_iso": "2026-01-01T00:00:00+00:00",
+            "diff_lines": 3,
+            "thread_id": "t-1",
+        },
+    }
+
+    def test_extract_verdict_direct(self):
+        from services.governance.server import _extract_verdict
+        assert _extract_verdict(self.VERDICT) == self.VERDICT
+
+    def test_extract_verdict_structured_content(self):
+        from services.governance.server import _extract_verdict
+        assert _extract_verdict({"structuredContent": {"result": self.VERDICT}}) == self.VERDICT
+
+    def test_extract_verdict_json_text_content(self):
+        from services.governance.server import _extract_verdict
+        payload = {"content": [{"type": "text", "text": json.dumps(self.VERDICT)}]}
+        assert _extract_verdict(payload) == self.VERDICT
+
+    def test_extract_verdict_none_for_other_tools(self):
+        from services.governance.server import _extract_verdict
+        assert _extract_verdict({"warnings": [], "error_count": 0}) is None
+        assert _extract_verdict({"content": [{"type": "text", "text": "not json"}]}) is None
+
+    async def test_validate_diff_writes_verdict_row(self):
+        app = _app()
+        mock_opa_resp = MagicMock()
+        mock_opa_resp.json.return_value = {"result": True}
+        mock_httpx_client = AsyncMock()
+
+        async def _post(url, *args, **kwargs):
+            if "v1/data" in url:
+                return mock_opa_resp
+            upstream = MagicMock()
+            upstream.status_code = 200
+            upstream.text = json.dumps({"content": [{"type": "text", "text": json.dumps(self.VERDICT)}]})
+            upstream.json.return_value = json.loads(upstream.text)
+            return upstream
+
+        mock_httpx_client.__aenter__.return_value.post = _post
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+
+        async with HTTPXClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with (
+                patch("services.governance.server.httpx.AsyncClient", return_value=mock_httpx_client),
+                patch("services.governance.server.get_dolt_conn", return_value=mock_conn),
+            ):
+                resp = await client.post(
+                    "/api/v0/tools/invoke",
+                    json={"name": "validator_server__validate_diff", "diff_text": "d"},
+                    headers={"Authorization": f"Bearer {_make_token()}"},
+                )
+        assert resp.status_code == 200
+        sqls = [c[0][0] for c in mock_cursor.execute.call_args_list]
+        assert any("INSERT INTO verdict_log" in s for s in sqls)
+        verdict_call = next(c for c in mock_cursor.execute.call_args_list if "verdict_log" in c[0][0])
+        assert verdict_call[0][1][3] == "BLOCK"
+
+    async def test_non_validate_tool_does_not_write_verdict(self):
+        app = _app()
+        mock_opa_resp = MagicMock()
+        mock_opa_resp.json.return_value = {"result": True}
+        mock_httpx_client = AsyncMock()
+
+        async def _post(url, *args, **kwargs):
+            if "v1/data" in url:
+                return mock_opa_resp
+            upstream = MagicMock()
+            upstream.text = "{}"
+            upstream.json.return_value = {"warnings": []}
+            return upstream
+
+        mock_httpx_client.__aenter__.return_value.post = _post
+        mock_conn = MagicMock()
+        mock_cursor = MagicMock()
+        mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
+        async with HTTPXClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with (
+                patch("services.governance.server.httpx.AsyncClient", return_value=mock_httpx_client),
+                patch("services.governance.server.get_dolt_conn", return_value=mock_conn),
+            ):
+                await client.post(
+                    "/api/v0/tools/invoke",
+                    json={"name": "linter_stub__run_linter", "diff_text": "d"},
+                    headers={"Authorization": f"Bearer {_make_token()}"},
+                )
+        sqls = [c[0][0] for c in mock_cursor.execute.call_args_list]
+        assert not any("verdict_log" in s for s in sqls)

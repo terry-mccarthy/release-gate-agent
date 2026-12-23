@@ -1,0 +1,25 @@
+name: scenario_escalate_requirements_txt
+description: Dependency manifest change must not take the docs-only fast path; the classifier flags it High
+diff: |
+  diff --git a/requirements.txt b/requirements.txt
+  index abc123..def456 100644
+  --- a/requirements.txt
+  +++ b/requirements.txt
+  @@ -1 +1 @@
+  -requests==2.31.0
+  +requessts==2.31.0
+mock_risk_classification:
+  data_surface: low
+  integration_depth: high
+  vulnerability_surface: high
+  rationale: "Dependency swap to an unknown package — supply chain risk."
+lint_result:
+  warnings: []
+  error_count: 0
+coverage_result:
+  coverage: 0.95
+  lines_covered: 190
+  lines_total: 200
+  source: stub
+expected_verdict: ESCALATE
+expected_risk_profile: Severe

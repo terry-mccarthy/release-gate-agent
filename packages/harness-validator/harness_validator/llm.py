@@ -39,6 +39,43 @@ class OllamaProvider:
         return LLMResponse(content=response.message.content)
 
 
+class OpenAICompatibleProvider:
+    """Works with LM Studio, vLLM, llama.cpp server, or any OpenAI-compatible endpoint."""
+
+    def __init__(
+        self,
+        base_url: str = "http://localhost:1234/v1",
+        model: str = "local-model",
+        api_key: str = "lm-studio",
+        temperature: float = 0.1,
+        max_tokens: int = 1024,
+    ):
+        import httpx
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self._api_key = api_key
+        self._temperature = temperature
+        self._max_tokens = max_tokens
+        self._client = httpx.AsyncClient(timeout=180.0)
+
+    async def chat(self, messages: List[Dict[str, str]]) -> LLMResponse:
+        resp = await self._client.post(
+            f"{self._base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            json={
+                "model": self._model,
+                "messages": messages,
+                "temperature": self._temperature,
+                "max_tokens": self._max_tokens,
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        msg = data["choices"][0]["message"]
+        content = msg.get("content") or msg.get("reasoning_content") or ""
+        return LLMResponse(content=content)
+
+
 class GeminiProvider:
     def __init__(
         self,

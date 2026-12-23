@@ -128,7 +128,77 @@ async def invoke(
     _write_audit(claims["sub"], full_tool, short_tool, req_hash, resp_hash, "allow", rule, latency)
 
     upstream.raise_for_status()
-    return upstream.json()
+    result = upstream.json()
+
+    if short_tool == "validate_diff":
+        verdict = _extract_verdict(result)
+        if verdict is not None:
+            _write_verdict(claims["sub"], req_hash, verdict)
+        else:
+            logger.warning("validate_diff response had no recognisable verdict; verdict_log not written")
+    return result
+
+
+def _extract_verdict(payload) -> dict | None:
+    """Find the validator output (a dict with 'verdict' and 'audit') in an MCPJungle response.
+
+    The output may be the payload itself, nested under keys such as 'structuredContent' /
+    'result', or JSON-encoded in the text of a 'content' item.
+    """
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return None
+    if isinstance(payload, dict):
+        if "verdict" in payload and isinstance(payload.get("audit"), dict):
+            return payload
+        for value in payload.values():
+            found = _extract_verdict(value)
+            if found is not None:
+                return found
+    elif isinstance(payload, list):
+        for item in payload:
+            found = _extract_verdict(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _write_verdict(agent_id: str, req_hash: str, output: dict):
+    """Persist the final verdict, so BLOCK/ESCALATE/ALLOW decisions are auditable, not just tool calls."""
+    conn = None
+    try:
+        audit = output.get("audit", {})
+        conn = get_dolt_conn()
+        with conn.cursor() as cur:
+            cur.execute(
+                """INSERT INTO verdict_log
+                   (agent_id, request_hash, thread_id, verdict, risk_profile, policy_version,
+                    policy_commit_hash, diff_lines, checks_json, timestamp_ms)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (
+                    agent_id,
+                    req_hash,
+                    str(audit.get("thread_id", ""))[:128],
+                    output.get("verdict"),
+                    output.get("risk_profile"),
+                    output.get("policy_version"),
+                    audit.get("policy_commit_hash"),
+                    audit.get("diff_lines"),
+                    json.dumps(output.get("checks", [])),
+                    int(time.time() * 1000),
+                ),
+            )
+            cur.execute(
+                "CALL DOLT_COMMIT('-Am', %s)",
+                (f"verdict: {output.get('verdict')} by {agent_id}",),
+            )
+    except Exception as e:
+        logger.error("Dolt verdict write failed: %s", e)
+    finally:
+        if conn:
+            conn.close()
 
 
 def _write_audit(agent_id, tool_name, server_id, req_hash, resp_hash, decision, rule, latency_ms):

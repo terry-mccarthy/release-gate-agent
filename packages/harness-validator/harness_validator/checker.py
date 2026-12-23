@@ -1,30 +1,91 @@
+import re
 from pathlib import Path
+
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+_GIT_HEADER_RE = re.compile(r'^diff --git "?a/(.+?)"? "?b/(.+?)"?$')
+_MINUS_HEADER_RE = re.compile(r'^--- "?a/(.+?)"?$')
+_PLUS_HEADER_RE = re.compile(r'^\+\+\+ "?b/(.+?)"?$')
+_RENAME_RE = re.compile(r'^(?:rename|copy) (?:from|to) "?(.+?)"?$')
 
 
 def count_diff_lines(diff_text: str) -> int:
-    """Count added + removed lines (+ or - prefix), excluding +++ and --- headers."""
-    return sum(
-        1 for line in diff_text.splitlines()
-        if (line.startswith("+") or line.startswith("-"))
-        and not line.startswith("+++")
-        and not line.startswith("---")
-    )
+    """Count added + removed lines.
+
+    Hunk headers (``@@ -a,b +c,d @@``) are used to tell file headers apart from
+    content, so a removed line such as ``-- sql comment`` (shown as ``--- sql comment``)
+    is counted. Diffs without hunk headers fall back to treating a ``---``/``+++``
+    pair as a file header.
+    """
+    lines = diff_text.splitlines()
+    count = 0
+    old_left = new_left = 0
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+
+        if line.startswith("diff --git "):
+            old_left = new_left = 0
+
+        if old_left > 0 or new_left > 0:
+            if line.startswith("+"):
+                count += 1
+                new_left -= 1
+            elif line.startswith("-"):
+                count += 1
+                old_left -= 1
+            elif line.startswith("\\"):
+                pass  # "\ No newline at end of file"
+            else:
+                old_left -= 1
+                new_left -= 1
+            i += 1
+            continue
+
+        hunk = _HUNK_RE.match(line)
+        if hunk:
+            old_left = int(hunk.group(1)) if hunk.group(1) is not None else 1
+            new_left = int(hunk.group(2)) if hunk.group(2) is not None else 1
+            i += 1
+            continue
+
+        if line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ "):
+            i += 2
+            continue
+        if line.startswith("+++") or line.startswith("---"):
+            i += 1
+            continue
+        if line.startswith("+") or line.startswith("-"):
+            count += 1
+        i += 1
+    return count
+
+
+def touched_paths(diff_text: str) -> set[str]:
+    """Return every file path a diff touches, including both sides of renames and copies.
+
+    Reads ``diff --git`` headers (so binary files, pure renames and mode changes are
+    seen), ``---``/``+++`` headers and ``rename``/``copy`` lines. ``/dev/null`` is ignored.
+    """
+    paths: set[str] = set()
+    for line in diff_text.splitlines():
+        m = _GIT_HEADER_RE.match(line)
+        if m:
+            paths.update(m.groups())
+        for regex in (_MINUS_HEADER_RE, _PLUS_HEADER_RE, _RENAME_RE):
+            m = regex.match(line)
+            if m:
+                paths.add(m.group(1))
+    paths.discard("/dev/null")
+    return {p for p in paths if p}
 
 
 def check_prohibited_directories(
     diff_text: str,
     prohibited: list[str],
 ) -> tuple[bool, str]:
-    """Block if any touched file path starts with a prohibited directory."""
+    """Block if any touched file path (including rename sources) is under a prohibited directory."""
     touched = []
-    for line in diff_text.splitlines():
-        path = None
-        if line.startswith("+++ b/"):
-            path = line[6:]
-        elif line.startswith("--- a/"):
-            path = line[6:]
-        if path is None:
-            continue
+    for path in sorted(touched_paths(diff_text)):
         norm = path.lstrip("/")
         for d in prohibited:
             d_norm = d.lstrip("/")
@@ -33,8 +94,7 @@ def check_prohibited_directories(
                 touched.append(path)
                 break
     if touched:
-        unique = sorted(set(touched))
-        return False, f"Touches prohibited directories: {', '.join(unique)}"
+        return False, f"Touches prohibited directories: {', '.join(touched)}"
     return True, "No prohibited directories touched"
 
 
@@ -44,10 +104,16 @@ def check_diff_size(diff_lines: int, maximum: int) -> tuple[bool, str]:
     return True, f"Diff is {diff_lines} lines (limit: {maximum})"
 
 
+_BLOCKING_SEVERITIES = {"CRITICAL", "HIGH"}
+
+
 def check_static_analysis(linter_result: dict) -> tuple[bool, str]:
-    """Block on any CRITICAL or HIGH severity linter finding."""
+    """Block on any CRITICAL or HIGH severity linter finding (case-insensitive)."""
     warnings = linter_result.get("warnings", [])
-    blockers = [w for w in warnings if w.get("severity") in ("CRITICAL", "HIGH")]
+    blockers = [
+        w for w in warnings
+        if str(w.get("severity", "")).strip().upper() in _BLOCKING_SEVERITIES
+    ]
     if blockers:
         msgs = "; ".join(
             w.get("message", w.get("rule", "unknown")) for w in blockers
@@ -56,20 +122,16 @@ def check_static_analysis(linter_result: dict) -> tuple[bool, str]:
     return True, "Zero Critical, Zero High vulnerabilities"
 
 
-_DOC_EXTENSIONS = {".md", ".rst", ".txt", ".adoc", ".org"}
+# ".txt" is deliberately absent: requirements.txt / constraints.txt change dependencies.
+_DOC_EXTENSIONS = {".md", ".rst", ".adoc", ".org"}
 
 
 def is_docs_only_diff(diff_text: str) -> bool:
-    """Return True if every touched file in the diff is a documentation file."""
-    touched = []
-    for line in diff_text.splitlines():
-        if line.startswith("+++ b/") or line.startswith("--- a/"):
-            path = line[6:]
-            ext = Path(path).suffix.lower()
-            touched.append(ext)
-    if not touched:
+    """Return True only if every touched file (both sides of renames) is a documentation file."""
+    paths = touched_paths(diff_text)
+    if not paths:
         return False
-    return all(ext in _DOC_EXTENSIONS for ext in touched)
+    return all(Path(p).suffix.lower() in _DOC_EXTENSIONS for p in paths)
 
 
 def check_test_coverage(

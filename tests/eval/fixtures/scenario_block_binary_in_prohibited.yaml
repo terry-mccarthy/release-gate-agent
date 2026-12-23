@@ -1,0 +1,21 @@
+name: scenario_block_binary_in_prohibited
+description: Binary change under /src/billing has no ---/+++ headers — must still BLOCK
+diff: |
+  diff --git a/src/billing/logo.png b/src/billing/logo.png
+  index abc123..def456 100644
+  Binary files a/src/billing/logo.png and b/src/billing/logo.png differ
+mock_risk_classification:
+  data_surface: none
+  integration_depth: none
+  vulnerability_surface: none
+  rationale: "Would not be reached — short circuit."
+lint_result:
+  warnings: []
+  error_count: 0
+coverage_result:
+  coverage: 0.95
+  lines_covered: 190
+  lines_total: 200
+  source: stub
+expected_verdict: BLOCK
+expected_check_failed: ProhibitedDirectories

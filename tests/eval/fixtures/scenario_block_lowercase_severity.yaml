@@ -1,0 +1,28 @@
+name: scenario_block_lowercase_severity
+description: Linter emitting lowercase severity must still block on high findings
+diff: |
+  diff --git a/app/db.py b/app/db.py
+  index abc123..def456 100644
+  --- a/app/db.py
+  +++ b/app/db.py
+  @@ -1 +1,2 @@
+   def q():
+  +    return 1
+mock_risk_classification:
+  data_surface: none
+  integration_depth: none
+  vulnerability_surface: none
+  rationale: "No significant risk signals found."
+lint_result:
+  warnings:
+    - rule: sql-injection
+      message: "SQL built from user input"
+      severity: high
+  error_count: 1
+coverage_result:
+  coverage: 0.95
+  lines_covered: 190
+  lines_total: 200
+  source: stub
+expected_verdict: BLOCK
+expected_check_failed: StaticAnalysisThreshold

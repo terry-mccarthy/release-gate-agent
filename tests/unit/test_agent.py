@@ -190,3 +190,87 @@ async def test_audit_contains_policy_hash(mock_gateway, release_policy):
     audit = result["agent_output"]["audit"]
     assert len(audit["policy_commit_hash"]) == 64  # SHA-256 hex
     assert audit["diff_lines"] >= 0
+
+
+# --- Phase 0: policy-driven risk profiles, bypass closures ---
+
+from dataclasses import replace
+
+
+async def test_allowed_risk_profiles_come_from_policy_restrictive(mock_gateway, release_policy):
+    """Policy allowing only Low must escalate a Medium change."""
+    policy = replace(release_policy, allowed_risk_profiles=["Low"])
+    llm = make_mock_llm(MEDIUM_RISK_CLASSIFICATION)
+    agent = DeterministicValidatorAgent(gateway=mock_gateway, llm_provider=llm, policy=policy)
+    result = await agent.run(make_state(PY_DIFF))
+    assert result["agent_output"]["verdict"] == "ESCALATE"
+    assert result["requires_human_approval"] is True
+    failed = [c["check"] for c in result["agent_output"]["checks"] if not c["passed"]]
+    assert "AllowedRiskProfiles" in failed
+
+
+async def test_allowed_risk_profiles_come_from_policy_permissive(mock_gateway, release_policy):
+    """Policy that allows High lets a High change continue to the deterministic checks."""
+    policy = replace(release_policy, allowed_risk_profiles=["Low", "Medium", "High"])
+    high_only = {
+        "data_surface": "high",
+        "integration_depth": "low",
+        "vulnerability_surface": "none",
+        "rationale": "PII touched.",
+    }  # total 3 -> High
+    llm = make_mock_llm(high_only)
+    agent = DeterministicValidatorAgent(gateway=mock_gateway, llm_provider=llm, policy=policy)
+    result = await agent.run(make_state(PY_DIFF))
+    assert result["agent_output"]["risk_profile"] == "High"
+    assert result["agent_output"]["verdict"] == "ALLOW"
+
+
+REQUIREMENTS_DIFF = """\
+diff --git a/requirements.txt b/requirements.txt
+index abc..def 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1 +1 @@
+-requests==2.0.0
++evil-package==1.0.0
+"""
+
+
+async def test_requirements_txt_is_not_treated_as_docs(mock_gateway, release_policy):
+    """Dependency manifests must go through the LLM, not the docs-only fast path."""
+    llm = make_mock_llm(HIGH_RISK_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(REQUIREMENTS_DIFF))
+    llm.chat.assert_called()
+    assert result["agent_output"]["verdict"] == "ESCALATE"
+
+
+RENAME_OUT_OF_AUTH_DIFF = """\
+diff --git a/src/auth/login.py b/app/login.py
+similarity index 100%
+rename from src/auth/login.py
+rename to app/login.py
+"""
+
+
+async def test_rename_out_of_prohibited_dir_blocks_without_llm(mock_gateway, release_policy):
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+    result = await agent.run(make_state(RENAME_OUT_OF_AUTH_DIFF))
+    assert result["agent_output"]["verdict"] == "BLOCK"
+    mock_gateway.call_tool.assert_not_called()
+    llm.chat.assert_not_called()
+
+
+async def test_lowercase_linter_severity_blocks(mock_gateway, release_policy):
+    llm = make_mock_llm(CLEAN_CLASSIFICATION)
+    agent = make_agent(mock_gateway, llm, release_policy)
+
+    async def linter_lowercase(tool_name, params):
+        if tool_name == "run_linter":
+            return {"warnings": [{"rule": "x", "message": "bad", "severity": "high"}], "error_count": 1}
+        return {"coverage": 0.95, "lines_covered": 190, "lines_total": 200, "source": "stub"}
+
+    mock_gateway.call_tool.side_effect = linter_lowercase
+    result = await agent.run(make_state(PY_DIFF))
+    assert result["agent_output"]["verdict"] == "BLOCK"

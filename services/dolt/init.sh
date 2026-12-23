@@ -25,6 +25,20 @@ CREATE TABLE IF NOT EXISTS audit_log (
     timestamp_ms    BIGINT       NOT NULL,
     latency_ms      INT
 );
+
+CREATE TABLE IF NOT EXISTS verdict_log (
+    id                  BIGINT AUTO_INCREMENT PRIMARY KEY,
+    agent_id            VARCHAR(64)  NOT NULL,
+    request_hash        VARCHAR(64),
+    thread_id           VARCHAR(128),
+    verdict             VARCHAR(16)  NOT NULL,
+    risk_profile        VARCHAR(16),
+    policy_version      VARCHAR(128),
+    policy_commit_hash  VARCHAR(64),
+    diff_lines          INT,
+    checks_json         JSON,
+    timestamp_ms        BIGINT       NOT NULL
+);
 SQL
 
 dolt add -A && dolt commit -m "init: audit_log schema" || echo "(schema already committed, skipping)"
@@ -47,6 +61,7 @@ CREATE USER IF NOT EXISTS 'root'@'%' IDENTIFIED BY 'root';
 GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION;
 CREATE USER IF NOT EXISTS 'harness'@'%' IDENTIFIED BY 'harness';
 GRANT SELECT, INSERT ON harness.audit_log TO 'harness'@'%';
+GRANT SELECT, INSERT ON harness.verdict_log TO 'harness'@'%';
 GRANT SELECT ON harness.dolt_log TO 'harness'@'%';
 GRANT SELECT ON harness.dolt_diff_audit_log TO 'harness'@'%';
 SQL

@@ -34,6 +34,15 @@ def _build_llm_provider():
             temperature=temperature,
             max_output_tokens=max_tokens,
         )
+    elif provider == "openai":
+        from harness_validator.llm import OpenAICompatibleProvider
+        return OpenAICompatibleProvider(
+            base_url=os.environ.get("OPENAI_BASE_URL", "http://localhost:1234/v1"),
+            model=os.environ.get("OPENAI_MODEL", "local-model"),
+            api_key=os.environ.get("OPENAI_API_KEY", "lm-studio"),
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
     else:
         from harness_validator.llm import OllamaProvider
         return OllamaProvider(

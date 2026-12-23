@@ -72,12 +72,15 @@ class DeterministicValidatorAgent:
                 logger.error("risk classification failed: %s", e)
                 return {**state, "error": {"code": "classification_failed", "reason": str(e)}}
 
-        # Step 4: High/Severe → escalate immediately
-        if risk_profile in ("High", "Severe"):
+        # Step 4: any profile the policy does not allow → escalate immediately
+        if risk_profile not in self.policy.allowed_risk_profiles:
             checks_run.append({
                 "check": "AllowedRiskProfiles",
                 "passed": False,
-                "detail": f"Risk profile '{risk_profile}' requires mandatory human review",
+                "detail": (
+                    f"Risk profile '{risk_profile}' is not in the allowed profiles "
+                    f"({', '.join(self.policy.allowed_risk_profiles)}); requires mandatory human review"
+                ),
             })
             return self._build_state(state, "ESCALATE", risk_profile, checks_run, diff_lines, requires_human=True)
 
